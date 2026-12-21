@@ -64,9 +64,11 @@ creates and deletes sandboxes.
 
 ## Deploy on MAP
 
-mayfly runs well as a MAP sandbox itself. Give it placeholder tokens, and let
-the sandbox proxy inject the real ones at the network boundary, so the secrets
-never enter the sandbox. The runner template goes in as a file.
+mayfly runs well as a MAP sandbox itself. Keep the GitHub token and the MAP
+API token in MAP credentials. The policy's `envVarKey` sets `GITHUB_TOKEN` and
+`MAP_TOKEN` to a placeholder, and the sandbox proxy injects the real tokens at
+the network boundary, so the secrets never enter the sandbox. The runner
+template goes in as a file.
 
 ```yaml
 name: mayfly
@@ -76,11 +78,9 @@ cpu: 250m
 memory: 256Mi
 env:
   GITHUB_URL: https://github.com/my-org
-  GITHUB_TOKEN: placeholder
   MAYFLY_SCALE_SET_NAME: map
   MAYFLY_RUNNER_TEMPLATE: /etc/mayfly/runner.yaml
   MAP_URL: https://map.example.com
-  MAP_TOKEN: placeholder
   MAP_PROJECT_ID: <runner project id>
 files:
   - path: /etc/mayfly/runner.yaml
@@ -113,7 +113,9 @@ policy:
     - { pattern: map.example.com, verdict: allow, transport: direct }
   credentials:
     - credentialName: github-token
+      envVarKey: GITHUB_TOKEN
     - credentialName: map-token
+      envVarKey: MAP_TOKEN
 ```
 
 Keep the `rules` on the GitHub token. One call of the scale set protocol goes
