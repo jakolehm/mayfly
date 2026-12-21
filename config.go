@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -10,23 +12,31 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+const defaultConfigPath = "/etc/mayfly/config.yaml"
+
 type Config struct {
-	GitHubURL    string
-	GitHubToken  string
-	GitHubApp    scaleset.GitHubAppAuth
-	ScaleSetName string
-	RunnerGroup  string
-	MinRunners   int
-	MaxRunners   int
+	GitHubURL   string
+	GitHubToken string
+	GitHubApp   scaleset.GitHubAppAuth
 
 	PlatformURL       string
 	PlatformToken     string
 	PlatformProjectID string
 
-	RunnerTemplate       map[string]any
-	RunnerTimeoutMinutes int
+	ScaleSets []ScaleSetConfig
 }
 
+type ScaleSetConfig struct {
+	Name           string         `yaml:"name"`
+	RunnerGroup    string         `yaml:"runnerGroup"`
+	MinRunners     int            `yaml:"minRunners"`
+	MaxRunners     int            `yaml:"maxRunners"`
+	TimeoutMinutes int            `yaml:"timeoutMinutes"`
+	Template       map[string]any `yaml:"template"`
+}
+
+// loadConfig reads the credentials and URLs from the environment, and the
+// scale sets from the config file.
 func loadConfig(getenv func(string) string) (Config, error) {
 	env := envReader{getenv: getenv}
 	cfg := Config{
@@ -34,32 +44,90 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		GitHubToken: getenv("GITHUB_TOKEN"),
 		GitHubApp: scaleset.GitHubAppAuth{
 			ClientID:       getenv("GITHUB_APP_CLIENT_ID"),
-			InstallationID: int64(env.integer("GITHUB_APP_INSTALLATION_ID", 0)),
+			InstallationID: int64(env.integer("GITHUB_APP_INSTALLATION_ID")),
 			PrivateKey:     getenv("GITHUB_APP_PRIVATE_KEY"),
 		},
-		ScaleSetName: env.required("MAYFLY_SCALE_SET_NAME"),
-		RunnerGroup:  env.withDefault("MAYFLY_RUNNER_GROUP", scaleset.DefaultRunnerGroup),
-		MinRunners:   env.integer("MAYFLY_MIN_RUNNERS", 0),
-		MaxRunners:   env.integer("MAYFLY_MAX_RUNNERS", 10),
 
 		PlatformURL:       env.required("MAP_URL"),
 		PlatformToken:     env.required("MAP_TOKEN"),
 		PlatformProjectID: env.required("MAP_PROJECT_ID"),
-
-		RunnerTemplate:       env.yamlFile("MAYFLY_RUNNER_TEMPLATE"),
-		RunnerTimeoutMinutes: env.integer("MAYFLY_RUNNER_TIMEOUT_MINUTES", 360),
 	}
-
 	if cfg.GitHubToken == "" && cfg.GitHubApp.Validate() != nil {
 		env.fail("set GITHUB_TOKEN, or GITHUB_APP_CLIENT_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY")
 	}
-	if cfg.MinRunners < 0 || cfg.MaxRunners < cfg.MinRunners {
-		env.fail("MAYFLY_MIN_RUNNERS must be at least 0 and at most MAYFLY_MAX_RUNNERS")
+
+	path := getenv("MAYFLY_CONFIG")
+	if path == "" {
+		path = defaultConfigPath
 	}
-	if cfg.RunnerTimeoutMinutes < 1 {
-		env.fail("MAYFLY_RUNNER_TIMEOUT_MINUTES must be at least 1")
+	scaleSets, err := loadScaleSets(path)
+	if err != nil {
+		env.fail(fmt.Sprintf("%s: %v", path, err))
 	}
+	cfg.ScaleSets = scaleSets
 	return cfg, errors.Join(env.errs...)
+}
+
+func loadScaleSets(path string) ([]ScaleSetConfig, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+
+	var file struct {
+		ScaleSets []ScaleSetConfig `yaml:"scaleSets"`
+		// Templates holds shared parts that scale sets merge with YAML anchors.
+		Templates any `yaml:"templates"`
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(file.ScaleSets) == 0 {
+		return nil, errors.New("scaleSets is empty")
+	}
+
+	var errs []error
+	names := map[string]bool{}
+	for i := range file.ScaleSets {
+		set := &file.ScaleSets[i]
+		set.applyDefaults()
+		if err := set.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("scaleSets[%d]: %w", i, err))
+		}
+		if set.Name != "" && names[set.Name] {
+			errs = append(errs, fmt.Errorf("scaleSets[%d]: name %q is used twice", i, set.Name))
+		}
+		names[set.Name] = true
+	}
+	return file.ScaleSets, errors.Join(errs...)
+}
+
+func (s *ScaleSetConfig) applyDefaults() {
+	if s.RunnerGroup == "" {
+		s.RunnerGroup = scaleset.DefaultRunnerGroup
+	}
+	if s.MaxRunners == 0 {
+		s.MaxRunners = 10
+	}
+	if s.TimeoutMinutes == 0 {
+		s.TimeoutMinutes = 360
+	}
+}
+
+func (s *ScaleSetConfig) validate() error {
+	switch {
+	case s.Name == "":
+		return errors.New("name is required")
+	case s.MinRunners < 0 || s.MaxRunners < s.MinRunners:
+		return errors.New("minRunners must be at least 0 and at most maxRunners")
+	case s.TimeoutMinutes < 1:
+		return errors.New("timeoutMinutes must be at least 1")
+	case len(s.Template) == 0:
+		return errors.New("template is required")
+	}
+	return nil
 }
 
 func (c Config) scalesetClient(info scaleset.SystemInfo) (*scaleset.Client, error) {
@@ -90,42 +158,16 @@ func (e *envReader) required(key string) string {
 	return value
 }
 
-func (e *envReader) withDefault(key, fallback string) string {
-	if value := e.getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
-func (e *envReader) integer(key string, fallback int) int {
+func (e *envReader) integer(key string) int {
 	value := e.getenv(key)
 	if value == "" {
-		return fallback
+		return 0
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil {
 		e.fail(fmt.Sprintf("%s must be an integer, got %q", key, value))
 	}
 	return n
-}
-
-func (e *envReader) yamlFile(key string) map[string]any {
-	path := e.required(key)
-	if path == "" {
-		return nil
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		e.fail(fmt.Sprintf("%s: %v", key, err))
-		return nil
-	}
-	var values map[string]any
-	if err := yaml.Unmarshal(content, &values); err != nil {
-		e.fail(fmt.Sprintf("%s: %s: %v", key, path, err))
-	} else if len(values) == 0 {
-		e.fail(fmt.Sprintf("%s: %s is empty", key, path))
-	}
-	return values
 }
 
 func (e *envReader) fail(message string) {

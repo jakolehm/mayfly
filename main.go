@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,14 +29,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Nothing restarts a platform sandbox whose command exits, so mayfly
-	// restarts itself after an error instead of exiting.
+	var wg sync.WaitGroup
+	for _, set := range cfg.ScaleSets {
+		wg.Go(func() { keepRunning(ctx, logger.With(slog.String("scaleSet", set.Name)), cfg, set) })
+	}
+	wg.Wait()
+}
+
+// keepRunning restarts a scale set after an error, because nothing restarts
+// a platform sandbox whose command exits.
+func keepRunning(ctx context.Context, logger *slog.Logger, cfg Config, set ScaleSetConfig) {
 	for {
-		err := run(ctx, logger, cfg)
+		err := run(ctx, logger, cfg, set)
 		if ctx.Err() != nil {
 			return
 		}
-		logger.Error("mayfly stopped, restarting in 30s", slog.Any("error", err))
+		logger.Error("Scale set stopped, restarting in 30s", slog.Any("error", err))
 		select {
 		case <-ctx.Done():
 			return
@@ -44,7 +53,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
+func run(ctx context.Context, logger *slog.Logger, cfg Config, set ScaleSetConfig) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -53,7 +62,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		return fmt.Errorf("create GitHub client: %w", err)
 	}
 
-	scaleSet, err := ensureScaleSet(ctx, github, cfg)
+	scaleSet, err := ensureScaleSet(ctx, github, set)
 	if err != nil {
 		return err
 	}
@@ -73,15 +82,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	scaler := &Scaler{
 		runners: sandboxRunners{
 			client:         sandbox.NewClient(cfg.PlatformURL, cfg.PlatformProjectID, cfg.PlatformToken),
-			template:       cfg.RunnerTemplate,
-			timeoutMinutes: cfg.RunnerTimeoutMinutes,
-			scaleSet:       cfg.ScaleSetName,
+			template:       set.Template,
+			timeoutMinutes: set.TimeoutMinutes,
+			scaleSet:       set.Name,
 		},
 		jitConfigs: github,
 		jobs:       session,
 		scaleSetID: scaleSet.ID,
-		minRunners: cfg.MinRunners,
-		maxRunners: cfg.MaxRunners,
+		minRunners: set.MinRunners,
+		maxRunners: set.MaxRunners,
 		logger:     logger.WithGroup("scaler"),
 		tracked:    map[string]string{},
 	}
@@ -92,7 +101,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 
 	l, err := listener.New(session, listener.Config{
 		ScaleSetID: scaleSet.ID,
-		MaxRunners: cfg.MaxRunners,
+		MaxRunners: set.MaxRunners,
 		Logger:     logger.WithGroup("listener"),
 	})
 	if err != nil {
@@ -104,31 +113,31 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 }
 
 // ensureScaleSet keeps the scale set across restarts, so queued jobs keep their target.
-func ensureScaleSet(ctx context.Context, github *scaleset.Client, cfg Config) (*scaleset.RunnerScaleSet, error) {
+func ensureScaleSet(ctx context.Context, github *scaleset.Client, set ScaleSetConfig) (*scaleset.RunnerScaleSet, error) {
 	groupID := 1
-	if cfg.RunnerGroup != scaleset.DefaultRunnerGroup {
-		group, err := github.GetRunnerGroupByName(ctx, cfg.RunnerGroup)
+	if set.RunnerGroup != scaleset.DefaultRunnerGroup {
+		group, err := github.GetRunnerGroupByName(ctx, set.RunnerGroup)
 		if err != nil {
-			return nil, fmt.Errorf("get runner group %s: %w", cfg.RunnerGroup, err)
+			return nil, fmt.Errorf("get runner group %s: %w", set.RunnerGroup, err)
 		}
 		groupID = group.ID
 	}
 
-	existing, err := github.GetRunnerScaleSet(ctx, groupID, cfg.ScaleSetName)
+	existing, err := github.GetRunnerScaleSet(ctx, groupID, set.Name)
 	if err != nil {
-		return nil, fmt.Errorf("get runner scale set %s: %w", cfg.ScaleSetName, err)
+		return nil, fmt.Errorf("get runner scale set %s: %w", set.Name, err)
 	}
 	if existing != nil {
 		return existing, nil
 	}
 
 	created, err := github.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
-		Name:          cfg.ScaleSetName,
+		Name:          set.Name,
 		RunnerGroupID: groupID,
 		RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create runner scale set %s: %w", cfg.ScaleSetName, err)
+		return nil, fmt.Errorf("create runner scale set %s: %w", set.Name, err)
 	}
 	return created, nil
 }
