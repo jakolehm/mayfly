@@ -242,6 +242,9 @@ the runner.
   image workflow here rebuilds `mayfly-runner` every week.
 - A job is stopped when its runner sandbox is `timeoutMinutes`
   old, so a job on a spare runner gets less time.
+- mayfly never deletes a scale set. When you rename a scale set or change
+  `GITHUB_URL`, delete the old scale sets in GitHub (*Settings → Actions →
+  Runners*), or jobs that target them wait forever.
 - Each runner asks the cluster for the `cpu` and `memory` of its template. On
   a small cluster, a job waits until a node has room.
 
