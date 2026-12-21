@@ -48,23 +48,6 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 }
 
-func TestExampleConfigLoads(t *testing.T) {
-	values := validEnv(t)
-	values["MAYFLY_CONFIG"] = "config.example.yaml"
-	cfg, err := loadConfig(env(values))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	small := cfg.ScaleSets[0]
-	if small.Name != "map-2-cores" || small.Template["cpu"] != "2" || small.Template["image"] == nil {
-		t.Errorf("first scale set = %+v, want map-2-cores with the shared runner merged in", small)
-	}
-	if _, ok := small.Template["<<"]; ok {
-		t.Error("merge key left in the template")
-	}
-}
-
 func TestLoadConfigReportsBadScaleSets(t *testing.T) {
 	for content, want := range map[string]string{
 		"image: [unclosed":                    "did not find expected",

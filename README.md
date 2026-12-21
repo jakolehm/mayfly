@@ -44,9 +44,9 @@ The environment holds the credentials and URLs:
 | `MAP_PROJECT_ID` | required | Project that the runner sandboxes go in |
 | `MAYFLY_CONFIG` | `/etc/mayfly/config.yaml` | Path of the config file |
 
-The config file holds the scale sets.
-[`config.example.yaml`](config.example.yaml) has four, with the sizes of
-GitHub's hosted runners and Docker in each runner. Each scale set has:
+The config file holds the scale sets. The [MAP example](#deploy-on-map) has
+four, with the sizes of GitHub's hosted runners and Docker in each runner.
+Each scale set has:
 
 | Field | Default | Description |
 |---|---|---|
@@ -94,7 +94,68 @@ env:
 files:
   - path: /etc/mayfly/config.yaml
     content: |
-      # the content of config.example.yaml
+      # mayfly config: one entry for each runner scale set. Workflows select one
+      # with `runs-on: <name>`. The sizes follow GitHub's hosted runners: 4 GiB of
+      # memory for each core.
+      #
+      # A template is a platform sandbox spec. mayfly adds the name,
+      # ACTIONS_RUNNER_INPUT_JITCONFIG to env, its labels, autoStopMinutes and
+      # autoDeleteMinutes to it.
+
+      # Shared parts for the scale sets to merge with <<. mayfly does not read them.
+      templates:
+        runner: &runner
+          image: ghcr.io/jakolehm/mayfly-runner:latest
+          command: /home/runner/run.sh
+          scripts:
+            - when: pre-start
+              user: root
+              description: start dockerd
+              run: /usr/local/sbin/start-dockerd
+          policy:
+            name: mayfly-runner
+            networkDefaultVerdict: deny
+            allowedDomains:
+              # GitHub, for the runner itself, checkouts, actions, caches and artifacts.
+              - { pattern: github.com, verdict: allow, transport: direct }
+              - { pattern: "*.github.com", verdict: allow, transport: direct }
+              - { pattern: "*.githubusercontent.com", verdict: allow, transport: direct }
+              - { pattern: "*.blob.core.windows.net", verdict: allow, transport: direct }
+              - { pattern: ghcr.io, verdict: allow, transport: direct }
+              # Add the hosts that your jobs need.
+
+      scaleSets:
+        - name: map-2-cores
+          maxRunners: 20
+          template:
+            <<: *runner
+            cpu: "2"
+            memory: 8Gi
+            # Docker keeps its layers on a volume, which is deleted with the runner.
+            volumes: [{ mountPath: /var/lib/docker, size: 50Gi }]
+
+        - name: map-4-cores
+          template:
+            <<: *runner
+            cpu: "4"
+            memory: 16Gi
+            volumes: [{ mountPath: /var/lib/docker, size: 75Gi }]
+
+        - name: map-8-cores
+          maxRunners: 5
+          template:
+            <<: *runner
+            cpu: "8"
+            memory: 32Gi
+            volumes: [{ mountPath: /var/lib/docker, size: 100Gi }]
+
+        - name: map-16-cores
+          maxRunners: 2
+          template:
+            <<: *runner
+            cpu: "16"
+            memory: 64Gi
+            volumes: [{ mountPath: /var/lib/docker, size: 150Gi }]
 credentials:
   github-token:
     value: <personal access token>
