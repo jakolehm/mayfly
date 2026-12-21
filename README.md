@@ -70,6 +70,9 @@ The GitHub credentials need these permissions:
 | Repository | `repo` | Repository: *Administration* read and write |
 | Organization | `admin:org` | Organization: *Self-hosted runners* read and write |
 
+Prefer a fine-grained token or a GitHub App: a classic `repo` token can reach
+all of your repositories.
+
 The MAP API token must be an **admin** of the runner project, because it
 creates and deletes sandboxes.
 
@@ -122,7 +125,13 @@ files:
               - { pattern: "*.githubusercontent.com", verdict: allow, transport: direct }
               - { pattern: "*.blob.core.windows.net", verdict: allow, transport: direct }
               - { pattern: ghcr.io, verdict: allow, transport: direct }
-              # Add the hosts that your jobs need.
+              # Docker Hub, for docker pull.
+              - { pattern: docker.io, verdict: allow, transport: direct }
+              - { pattern: "*.docker.io", verdict: allow, transport: direct }
+              - { pattern: production.cloudflare.docker.com, verdict: allow, transport: direct }
+              - { pattern: docker-images-prod.s3.dualstack.us-east-1.amazonaws.com, verdict: allow, transport: direct }
+              # Add the hosts that your jobs need, for example the package
+              # hosts of a distro: cdn.alpinelinux.org for Alpine.
 
       scaleSets:
         - name: map-2-cores
@@ -172,8 +181,6 @@ credentials:
       - domain: map.example.com
         headerName: Authorization
         headerFormat: Bearer {value}
-        rules:
-          - path: /v1/projects/<runner project id>/sandboxes*
 policy:
   name: mayfly
   networkDefaultVerdict: deny
@@ -194,6 +201,13 @@ to `api.github.com/actions/runner-registration` with its own
 replace it. For a repository scale set, the path is
 `/repos/<owner>/<repo>/actions/runners/registration-token`.
 
+The MAP token needs no rule: it goes only to the MAP host.
+
+Instead of an embedded credential, `credentialName` can name a project
+credential. Its injection must have the same `POST` rule on the
+registration-token path. `nexusctl credential create --inject` cannot set a
+rule, so add it in the web UI.
+
 ### Docker in jobs
 
 Container jobs, service containers and `docker build` need a Docker daemon in
@@ -205,7 +219,11 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
   The runner itself stays the `runner` user. dockerd gives its socket to the
   `runner` group, because the sandbox does not apply supplementary groups.
 - A `runc` wrapper that mounts the sandbox CA bundle into each container, so
-  that containers trust the MAP proxy too.
+  that containers trust the MAP proxy too. It mounts it on the standard CA
+  paths, and on the file that the image sets in `SSL_CERT_FILE`,
+  `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS`. An image
+  that reads its CA file from another path needs
+  `-e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` or similar.
 - `iptables`, for the container network.
 
 The example templates keep Docker's data on a volume, which is deleted with
@@ -224,6 +242,8 @@ the runner.
   image workflow here rebuilds `mayfly-runner` every week.
 - A job is stopped when its runner sandbox is `timeoutMinutes`
   old, so a job on a spare runner gets less time.
+- Each runner asks the cluster for the `cpu` and `memory` of its template. On
+  a small cluster, a job waits until a node has room.
 
 ## Development
 

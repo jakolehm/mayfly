@@ -16,6 +16,13 @@ if [ -n "$bundle" ] && [ -f "$cfg" ]; then
     if [ -e "$root$p" ] || [ -L "$root$p" ]; then targets="$targets $p"; fi
   done
   [ -n "$targets" ] || targets=/etc/ssl/certs/ca-certificates.crt
+  # Images that set their own CA file in env get the bundle there too.
+  for v in SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS; do
+    p=$(jq -r --arg v "$v=" '[.process.env[]? | select(startswith($v))][0] // "" | ltrimstr($v)' "$cfg")
+    case "$p" in
+      /*) case " $targets " in *" $p "*) ;; *) targets="$targets $p" ;; esac ;;
+    esac
+  done
   for p in $targets; do
     jq --arg d "$p" '.mounts += [{destination: $d, type: "bind", source: "/etc/ssl/certs/ca-certificates.crt", options: ["rbind", "ro"]}]' \
       "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
