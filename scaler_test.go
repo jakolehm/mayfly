@@ -15,9 +15,15 @@ type fakeRunners struct {
 	removed   []string
 	listed    []Runner
 	removeErr error
+	startErr  error
+	attempts  int
 }
 
 func (f *fakeRunners) Start(_ context.Context, name, jitConfig string) (string, error) {
+	f.attempts++
+	if f.startErr != nil {
+		return "", f.startErr
+	}
 	if jitConfig != "jit-"+name {
 		return "", errors.New("runner started with the wrong JIT config")
 	}
@@ -35,11 +41,20 @@ func (f *fakeRunners) List(context.Context) ([]Runner, error) {
 }
 
 type fakeGitHub struct {
-	acquired []int64
+	acquired       []int64
+	removedRunners []int64
 }
 
 func (f *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
-	return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: "jit-" + setting.Name}, nil
+	return &scaleset.RunnerScaleSetJitRunnerConfig{
+		Runner:           &scaleset.RunnerReference{ID: 7, Name: setting.Name},
+		EncodedJITConfig: "jit-" + setting.Name,
+	}, nil
+}
+
+func (f *fakeGitHub) RemoveRunner(_ context.Context, runnerID int64) error {
+	f.removedRunners = append(f.removedRunners, runnerID)
+	return nil
 }
 
 func (f *fakeGitHub) AcquireJobs(_ context.Context, requestIDs []int64) ([]int64, error) {
@@ -142,6 +157,38 @@ func TestScaleSurvivesFailedRemove(t *testing.T) {
 	completed := &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "busy"}}}
 	if err := scaler.Scale(context.Background(), completed); err != nil {
 		t.Errorf("Scale = %v, want nil so the listener keeps running", err)
+	}
+}
+
+func TestScaleSurvivesFailedStart(t *testing.T) {
+	runners := &fakeRunners{startErr: errors.New("400 memory exceeds the maximum")}
+	github := &fakeGitHub{}
+	scaler := newTestScaler(runners, github, 0, 10)
+
+	if err := scaler.Scale(context.Background(), assigned(3)); err != nil {
+		t.Errorf("Scale = %v, want nil so the listener keeps running", err)
+	}
+	if runners.attempts != 1 {
+		t.Errorf("tried %d starts, want 1: the next message tries again", runners.attempts)
+	}
+	if !slices.Equal(github.removedRunners, []int64{7}) {
+		t.Errorf("removed GitHub runners %v, want [7]: a runner with no sandbox must not stay registered", github.removedRunners)
+	}
+}
+
+func TestLongPollTimeoutRetriesFailedStart(t *testing.T) {
+	runners := &fakeRunners{startErr: errors.New("503 unavailable")}
+	scaler := newTestScaler(runners, &fakeGitHub{}, 0, 10)
+	if err := scaler.Scale(context.Background(), assigned(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	runners.startErr = nil
+	if err := scaler.Scale(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(scaler.tracked) != 1 {
+		t.Errorf("tracked %d runners after the timeout, want 1", len(scaler.tracked))
 	}
 }
 

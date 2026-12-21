@@ -26,6 +26,7 @@ type Runners interface {
 
 type jitConfigs interface {
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	RemoveRunner(ctx context.Context, runnerID int64) error
 }
 
 type jobAcquirer interface {
@@ -47,39 +48,42 @@ type Scaler struct {
 	// cannot drop a runner that Scale starts while it lists.
 	mu      sync.Mutex
 	tracked map[string]string // runner name to runner ID
+	target  int
 }
 
 var _ listener.Scaler = (*Scaler)(nil)
 
 func (s *Scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
-	if msg == nil {
-		return nil
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Acquiring an acquired job is a no-op, so a redelivered message is safe.
-	if len(msg.JobAvailableMessages) > 0 {
-		requestIDs := make([]int64, 0, len(msg.JobAvailableMessages))
-		for _, job := range msg.JobAvailableMessages {
-			requestIDs = append(requestIDs, job.RunnerRequestID)
+	if msg != nil {
+		// Acquiring an acquired job is a no-op, so a redelivered message is safe.
+		if len(msg.JobAvailableMessages) > 0 {
+			requestIDs := make([]int64, 0, len(msg.JobAvailableMessages))
+			for _, job := range msg.JobAvailableMessages {
+				requestIDs = append(requestIDs, job.RunnerRequestID)
+			}
+			if _, err := s.jobs.AcquireJobs(ctx, requestIDs); err != nil {
+				return fmt.Errorf("acquire jobs: %w", err)
+			}
 		}
-		if _, err := s.jobs.AcquireJobs(ctx, requestIDs); err != nil {
-			return fmt.Errorf("acquire jobs: %w", err)
+
+		for _, job := range msg.JobCompletedMessages {
+			s.remove(ctx, job.RunnerName)
+		}
+
+		if msg.Statistics != nil {
+			s.target = min(s.maxRunners, s.minRunners+msg.Statistics.TotalAssignedJobs)
 		}
 	}
 
-	for _, job := range msg.JobCompletedMessages {
-		s.remove(ctx, job.RunnerName)
-	}
-
-	if msg.Statistics == nil {
-		return nil
-	}
-	target := min(s.maxRunners, s.minRunners+msg.Statistics.TotalAssignedJobs)
-	for len(s.tracked) < target {
+	// A failed start does not stop the listener. A nil message is a long-poll
+	// timeout, so the starts that failed are tried again about once a minute.
+	for len(s.tracked) < s.target {
 		if err := s.start(ctx); err != nil {
-			return err
+			s.logger.Error("Failed to start runner", slog.Any("error", err))
+			break
 		}
 	}
 	return nil
@@ -136,6 +140,11 @@ func (s *Scaler) start(ctx context.Context) error {
 
 	id, err := s.runners.Start(ctx, name, jit.EncodedJITConfig)
 	if err != nil {
+		if jit.Runner != nil {
+			if removeErr := s.jitConfigs.RemoveRunner(context.WithoutCancel(ctx), int64(jit.Runner.ID)); removeErr != nil {
+				s.logger.Warn("Failed to remove the runner from GitHub", slog.String("runner", name), slog.Any("error", removeErr))
+			}
+		}
 		return fmt.Errorf("start runner %s: %w", name, err)
 	}
 	s.logger.Info("Started runner", slog.String("runner", name), slog.String("id", id))
