@@ -1,0 +1,27 @@
+# Runner sandbox template for mayfly: a platform sandbox spec. mayfly adds the
+# name, ACTIONS_RUNNER_INPUT_JITCONFIG to env, its labels, autoStopMinutes and
+# autoDeleteMinutes.
+image: ghcr.io/jakolehm/mayfly-runner:latest
+command: /home/runner/run.sh
+cpu: "4"
+memory: 16Gi
+scripts:
+  - when: pre-start
+    user: root
+    description: start dockerd
+    run: /usr/local/sbin/start-dockerd
+# Docker keeps its layers on a volume, which is deleted with the runner.
+volumes:
+  - mountPath: /var/lib/docker
+    size: 50Gi
+policy:
+  name: mayfly-runner
+  networkDefaultVerdict: deny
+  allowedDomains:
+    # GitHub, for the runner itself, checkouts, actions, caches and artifacts.
+    - { pattern: github.com, verdict: allow, transport: direct }
+    - { pattern: "*.github.com", verdict: allow, transport: direct }
+    - { pattern: "*.githubusercontent.com", verdict: allow, transport: direct }
+    - { pattern: "*.blob.core.windows.net", verdict: allow, transport: direct }
+    - { pattern: ghcr.io, verdict: allow, transport: direct }
+    # Add the hosts that your jobs need.

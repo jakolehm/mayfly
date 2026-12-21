@@ -1,0 +1,24 @@
+#!/bin/sh
+# Bind-mounts the sandbox CA bundle into every container, so that containers
+# trust the platform proxy, then runs the real runc.
+bundle=; prev=
+for a in "$@"; do
+  case "$prev" in --bundle|-b) bundle=$a ;; esac
+  case "$a" in --bundle=*) bundle=$(printf %s "$a" | cut -d= -f2-) ;; esac
+  prev=$a
+done
+cfg=$bundle/config.json
+if [ -n "$bundle" ] && [ -f "$cfg" ]; then
+  root=$(jq -r .root.path "$cfg")
+  case "$root" in /*) ;; *) root=$bundle/$root ;; esac
+  targets=
+  for p in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+    if [ -e "$root$p" ] || [ -L "$root$p" ]; then targets="$targets $p"; fi
+  done
+  [ -n "$targets" ] || targets=/etc/ssl/certs/ca-certificates.crt
+  for p in $targets; do
+    jq --arg d "$p" '.mounts += [{destination: $d, type: "bind", source: "/etc/ssl/certs/ca-certificates.crt", options: ["rbind", "ro"]}]' \
+      "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+  done
+fi
+exec /usr/bin/runc "$@"

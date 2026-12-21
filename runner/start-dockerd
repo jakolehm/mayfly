@@ -1,0 +1,12 @@
+#!/bin/sh
+# Starts dockerd in a platform sandbox and waits until it answers. Run it as root.
+set -e
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+# The sandbox drops supplementary groups, so the socket goes to the runner's own group.
+PATH=/usr/local/sbin:$PATH setsid nohup dockerd --group runner >/var/log/dockerd.log 2>&1 </dev/null &
+for _ in $(seq 1 30); do
+  docker info >/dev/null 2>&1 && exit 0
+  sleep 1
+done
+tail -50 /var/log/dockerd.log
+exit 1
