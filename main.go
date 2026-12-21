@@ -87,7 +87,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config, set ScaleSetConfi
 			scaleSet:       set.Name,
 			scaleSetKey:    scaleSetKey(cfg.GitHubURL, scaleSet.ID),
 		},
-		jitConfigs: github,
+		registry:   github,
 		jobs:       session,
 		scaleSetID: scaleSet.ID,
 		minRunners: set.MinRunners,

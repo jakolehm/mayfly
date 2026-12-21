@@ -24,8 +24,10 @@ type Runners interface {
 	List(ctx context.Context) ([]Runner, error)
 }
 
-type jitConfigs interface {
+// runnerRegistry registers and removes the runners in GitHub.
+type runnerRegistry interface {
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	GetRunnerByName(ctx context.Context, name string) (*scaleset.RunnerReference, error)
 	RemoveRunner(ctx context.Context, runnerID int64) error
 }
 
@@ -37,7 +39,7 @@ type jobAcquirer interface {
 // plus MinRunners spare ones, up to MaxRunners.
 type Scaler struct {
 	runners    Runners
-	jitConfigs jitConfigs
+	registry   runnerRegistry
 	jobs       jobAcquirer
 	scaleSetID int
 	minRunners int
@@ -110,10 +112,23 @@ func (s *Scaler) Reconcile(ctx context.Context) error {
 		if err := s.runners.Remove(ctx, runner.ID); err != nil {
 			s.logger.Warn("Failed to remove finished runner", slog.String("runner", runner.Name), slog.Any("error", err))
 		}
+		s.deregister(ctx, runner.Name)
 	}
 
 	s.tracked = running
 	return nil
+}
+
+// deregister removes a runner from GitHub. A runner that ran a job is gone
+// already, but one whose sandbox ended before it got a job stays offline.
+func (s *Scaler) deregister(ctx context.Context, name string) {
+	runner, err := s.registry.GetRunnerByName(ctx, name)
+	if err == nil && runner != nil {
+		err = s.registry.RemoveRunner(ctx, int64(runner.ID))
+	}
+	if err != nil {
+		s.logger.Warn("Failed to remove the runner from GitHub", slog.String("runner", name), slog.Any("error", err))
+	}
 }
 
 func (s *Scaler) ReconcileEvery(ctx context.Context, interval time.Duration) {
@@ -133,7 +148,7 @@ func (s *Scaler) ReconcileEvery(ctx context.Context, interval time.Duration) {
 
 func (s *Scaler) start(ctx context.Context) error {
 	name := "mayfly-" + uuid.NewString()[:8]
-	jit, err := s.jitConfigs.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.scaleSetID)
+	jit, err := s.registry.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.scaleSetID)
 	if err != nil {
 		return fmt.Errorf("generate JIT config: %w", err)
 	}
@@ -141,7 +156,7 @@ func (s *Scaler) start(ctx context.Context) error {
 	id, err := s.runners.Start(ctx, name, jit.EncodedJITConfig)
 	if err != nil {
 		if jit.Runner != nil {
-			if removeErr := s.jitConfigs.RemoveRunner(context.WithoutCancel(ctx), int64(jit.Runner.ID)); removeErr != nil {
+			if removeErr := s.registry.RemoveRunner(context.WithoutCancel(ctx), int64(jit.Runner.ID)); removeErr != nil {
 				s.logger.Warn("Failed to remove the runner from GitHub", slog.String("runner", name), slog.Any("error", removeErr))
 			}
 		}

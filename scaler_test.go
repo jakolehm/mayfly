@@ -43,6 +43,7 @@ func (f *fakeRunners) List(context.Context) ([]Runner, error) {
 type fakeGitHub struct {
 	acquired       []int64
 	removedRunners []int64
+	registered     map[string]int
 }
 
 func (f *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
@@ -50,6 +51,14 @@ func (f *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, setting *scalese
 		Runner:           &scaleset.RunnerReference{ID: 7, Name: setting.Name},
 		EncodedJITConfig: "jit-" + setting.Name,
 	}, nil
+}
+
+func (f *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.RunnerReference, error) {
+	id, ok := f.registered[name]
+	if !ok {
+		return nil, nil
+	}
+	return &scaleset.RunnerReference{ID: id, Name: name}, nil
 }
 
 func (f *fakeGitHub) RemoveRunner(_ context.Context, runnerID int64) error {
@@ -65,7 +74,7 @@ func (f *fakeGitHub) AcquireJobs(_ context.Context, requestIDs []int64) ([]int64
 func newTestScaler(runners *fakeRunners, github *fakeGitHub, minRunners, maxRunners int) *Scaler {
 	return &Scaler{
 		runners:    runners,
-		jitConfigs: github,
+		registry:   github,
 		jobs:       github,
 		scaleSetID: 1,
 		minRunners: minRunners,
@@ -197,7 +206,8 @@ func TestReconcileTracksRunningAndRemovesFinished(t *testing.T) {
 		{Name: "busy", ID: "id-busy"},
 		{Name: "done", ID: "id-done", Finished: true},
 	}}
-	scaler := newTestScaler(runners, &fakeGitHub{}, 0, 10)
+	github := &fakeGitHub{registered: map[string]int{"done": 42}}
+	scaler := newTestScaler(runners, github, 0, 10)
 	scaler.tracked["deleted-elsewhere"] = "id-gone"
 
 	if err := scaler.Reconcile(context.Background()); err != nil {
@@ -208,5 +218,8 @@ func TestReconcileTracksRunningAndRemovesFinished(t *testing.T) {
 	}
 	if len(scaler.tracked) != 1 || scaler.tracked["busy"] != "id-busy" {
 		t.Errorf("tracked %v, want only busy", scaler.tracked)
+	}
+	if !slices.Equal(github.removedRunners, []int64{42}) {
+		t.Errorf("removed GitHub runners %v, want [42]: a runner whose sandbox is gone must not stay registered", github.removedRunners)
 	}
 }
