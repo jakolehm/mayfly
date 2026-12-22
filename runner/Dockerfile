@@ -3,10 +3,13 @@
 # GitHub-hosted runner and that no setup-* action installs.
 FROM ghcr.io/actions/actions-runner:latest
 USER root
+# apt over HTTPS: a MAP runner policy can refuse plain HTTP, and the Ubuntu
+# archive serves both.
 # zstd: actions/cache uses it when it is there, as on GitHub-hosted runners.
 # With gzip the cache version differs, and caches saved on those runners do
 # not match.
-RUN mkdir -p -m 755 /etc/apt/keyrings \
+RUN sed -i '/^URIs:/s#http://#https://#' /etc/apt/sources.list.d/ubuntu.sources \
+ && mkdir -p -m 755 /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
  && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update \
