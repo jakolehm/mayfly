@@ -226,14 +226,19 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
   The runner itself stays the `runner` user. dockerd gives its socket to the
   `runner` group, because the sandbox does not apply supplementary groups.
 - A `runc` wrapper, so that containers trust the MAP proxy too:
-  - It mounts the sandbox CA bundle on the standard CA paths, and on each file
-    that the image names in a CA variable.
-  - An image with no CA file, such as `debian:*-slim`, gets the bundle in
-    `/dev/mayfly-ca.crt`. Then a step can still install `ca-certificates`.
+  - It mounts the sandbox CA bundle in `/dev/mayfly-ca.crt`, and on each file
+    that the image has and names in a CA variable. It does not mount it in
+    `/etc/ssl` or `/etc/pki`, also when a CA variable names a file there, so a
+    step can still install or update `ca-certificates`.
   - It sets the CA variables that the sandbox has (`SSL_CERT_FILE`,
     `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`,
     `GIT_SSL_CAINFO` and `AWS_CA_BUNDLE`) to the bundle, if the image or the
     caller does not set them. This includes `docker exec` processes.
+  - A tool that reads only the standard CA path, and no CA variable, does not
+    trust the proxy.
+  - `docker build` must use the default `docker` driver of buildx. The
+    `docker-container` driver runs `RUN` steps in its own BuildKit, without
+    the wrapper.
 - `iptables`, for the container network.
 
 The example templates keep Docker's data on a volume, which is deleted with

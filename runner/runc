@@ -2,7 +2,7 @@
 # Bind-mounts the sandbox CA bundle into every container, and sets the CA
 # variables that the sandbox has, so that containers trust the platform proxy.
 # Then runs the real runc.
-fallback=/dev/mayfly-ca.crt
+ca=/dev/mayfly-ca.crt
 ca_vars='["SSL_CERT_FILE","REQUESTS_CA_BUNDLE","NODE_EXTRA_CA_CERTS","CURL_CA_BUNDLE","GIT_SSL_CAINFO","AWS_CA_BUNDLE"]'
 bundle=; process=; runroot=; prev=; id=
 for a in "$@"; do
@@ -21,23 +21,20 @@ for a in "$@"; do
 done
 cfg=$bundle/config.json
 if [ -n "$bundle" ] && [ -f "$cfg" ]; then
+  # The bundle is not mounted on the standard CA paths: a package that writes
+  # its CA file there, as ca-certificates does, fails on a mount point. /dev is
+  # a tmpfs, so the mount point does not stay in a layer that docker build makes.
+  targets=$ca
   root=$(jq -r .root.path "$cfg")
   case "$root" in /*) ;; *) root=$bundle/$root ;; esac
-  targets=
-  for p in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
-    if [ -e "$root$p" ] || [ -L "$root$p" ]; then targets="$targets $p"; fi
-  done
-  # A mount on a path that a package writes later, as ca-certificates does,
-  # makes the package fail. An image with no CA file gets the bundle on its own
-  # path. /dev is a tmpfs, so the mount point does not stay in a layer that
-  # docker build makes.
-  [ -n "$targets" ] || targets=$fallback
-  ca=${targets# }
-  ca=${ca%% *}
-  # Images that set their own CA file in env get the bundle there too.
+  # Images that set their own CA file in env get the bundle there too, if the
+  # file is not one that a package owns. A file that is not in the image would
+  # stay in a build layer as an empty mount point, and a symlink can point to
+  # a file that a package owns.
   for p in $(jq -r --argjson vars "$ca_vars" '.process.env[]? | select(split("=")[0] as $n | $vars | any(. == $n)) | sub("^[^=]*="; "")' "$cfg"); do
     case "$p" in
-      /*) case " $targets " in *" $p "*) ;; *) targets="$targets $p" ;; esac ;;
+      /etc/ssl/*|/etc/pki/*) ;;
+      /*) [ -f "$root$p" ] && [ ! -L "$root$p" ] && case " $targets " in *" $p "*) ;; *) targets="$targets $p" ;; esac ;;
     esac
   done
   for p in $targets; do
