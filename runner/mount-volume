@@ -1,0 +1,11 @@
+#!/bin/sh
+# Splits the volume on /mnt/mayfly between the work folder and Docker's data,
+# so that both share its space. The root disk is small. Docker's data stays out
+# of the work folder, because container jobs mount the work folder. Run it as root.
+set -e
+volume=/mnt/mayfly
+mountpoint -q "$volume" || exit 0
+mkdir -p "$volume/work" "$volume/docker" /home/runner/work /var/lib/docker
+chown runner:runner "$volume/work"
+mount --bind "$volume/work" /home/runner/work
+mount --bind "$volume/docker" /var/lib/docker

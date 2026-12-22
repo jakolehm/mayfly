@@ -146,9 +146,14 @@ func (s *Scaler) ReconcileEvery(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// workFolder is the work folder of a GitHub-hosted runner. Cache paths that
+// hold the workspace path then match, so caches from those runners restore.
+const workFolder = "/home/runner/work"
+
 func (s *Scaler) start(ctx context.Context) error {
 	name := "mayfly-" + uuid.NewString()[:8]
-	jit, err := s.registry.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.scaleSetID)
+	setting := &scaleset.RunnerScaleSetJitRunnerSetting{Name: name, WorkFolder: workFolder}
+	jit, err := s.registry.GenerateJitRunnerConfig(ctx, setting, s.scaleSetID)
 	if err != nil {
 		return fmt.Errorf("generate JIT config: %w", err)
 	}

@@ -113,6 +113,10 @@ files:
           scripts:
             - when: pre-start
               user: root
+              description: mount the volume
+              run: /usr/local/sbin/mount-volume
+            - when: pre-start
+              user: root
               description: start dockerd
               run: /usr/local/sbin/start-dockerd
           policy:
@@ -140,15 +144,16 @@ files:
             <<: *runner
             cpu: "2"
             memory: 8Gi
-            # Docker keeps its layers on a volume, which is deleted with the runner.
-            volumes: [{ mountPath: /var/lib/docker, size: 50Gi }]
+            # The work folder and Docker's data go on a volume, which is
+            # deleted with the runner. The root disk has only 10 GiB.
+            volumes: [{ mountPath: /mnt/mayfly, size: 50Gi }]
 
         - name: map-4-cores
           template:
             <<: *runner
             cpu: "4"
             memory: 16Gi
-            volumes: [{ mountPath: /var/lib/docker, size: 75Gi }]
+            volumes: [{ mountPath: /mnt/mayfly, size: 75Gi }]
 
         - name: map-8-cores
           maxRunners: 5
@@ -156,7 +161,7 @@ files:
             <<: *runner
             cpu: "8"
             memory: 32Gi
-            volumes: [{ mountPath: /var/lib/docker, size: 100Gi }]
+            volumes: [{ mountPath: /mnt/mayfly, size: 100Gi }]
 
         - name: map-16-cores
           maxRunners: 2
@@ -164,7 +169,7 @@ files:
             <<: *runner
             cpu: "16"
             memory: 64Gi
-            volumes: [{ mountPath: /var/lib/docker, size: 150Gi }]
+            volumes: [{ mountPath: /mnt/mayfly, size: 150Gi }]
 credentials:
   github-token:
     value: <personal access token>
@@ -241,8 +246,17 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
     the wrapper.
 - `iptables`, for the container network.
 
-The example templates keep Docker's data on a volume, which is deleted with
-the runner.
+### The work folder
+
+Runners use `/home/runner/work` as their work folder, as GitHub-hosted runners
+do. Cache keys and paths that hold the workspace path then match, so a cache
+that a GitHub-hosted runner saved restores on a mayfly runner.
+
+A microVM sandbox has a root disk of 10 GiB, which a large build fills. The
+example templates put a volume on `/mnt/mayfly`, and the `mount-volume`
+pre-start script mounts one part of it on `/home/runner/work` and one part on
+`/var/lib/docker`. The work folder and Docker then share its space. Docker's
+data is not in the work folder, because container jobs mount the work folder.
 
 ### Tools in the runner image
 

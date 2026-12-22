@@ -44,9 +44,11 @@ type fakeGitHub struct {
 	acquired       []int64
 	removedRunners []int64
 	registered     map[string]int
+	workFolders    []string
 }
 
 func (f *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+	f.workFolders = append(f.workFolders, setting.WorkFolder)
 	return &scaleset.RunnerScaleSetJitRunnerConfig{
 		Runner:           &scaleset.RunnerReference{ID: 7, Name: setting.Name},
 		EncodedJITConfig: "jit-" + setting.Name,
@@ -182,6 +184,18 @@ func TestScaleSurvivesFailedStart(t *testing.T) {
 	}
 	if !slices.Equal(github.removedRunners, []int64{7}) {
 		t.Errorf("removed GitHub runners %v, want [7]: a runner with no sandbox must not stay registered", github.removedRunners)
+	}
+}
+
+func TestRunnersUseTheWorkFolderOfGitHubHostedRunners(t *testing.T) {
+	github := &fakeGitHub{}
+	scaler := newTestScaler(&fakeRunners{}, github, 0, 10)
+
+	if err := scaler.Scale(context.Background(), assigned(1)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(github.workFolders, []string{"/home/runner/work"}) {
+		t.Errorf("work folders %v, want [/home/runner/work]", github.workFolders)
 	}
 }
 

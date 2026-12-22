@@ -31,7 +31,7 @@ RUN case "$TARGETARCH" in amd64) compose=x86_64 ;; arm64) compose=aarch64 ;; *) 
  && curl -fsSL -o /usr/local/bin/yq \
     "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH}" \
  && chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/yq
-COPY runc start-dockerd /usr/local/sbin/
+COPY runc start-dockerd mount-volume /usr/local/sbin/
 COPY mayfly-run /usr/local/bin/
 # Workflows install tools to /usr/local/bin without sudo, as they can on a
 # GitHub-hosted runner.
