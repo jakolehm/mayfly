@@ -254,7 +254,8 @@ GitHub-hosted runner and that no `setup-*` action installs:
 
 Node, Go, Java, kubectl, helm and the cloud CLIs are not in the image: install
 them with their `setup-*` actions. A job can also
-`sudo apt-get update && sudo apt-get install` what else it needs.
+`sudo apt-get update && sudo apt-get install` what else it needs. As on a
+GitHub-hosted runner, a job can write to `/usr/local/bin` without `sudo`.
 
 These downloads need egress that the example runner policy does not give:
 for example `static.rust-lang.org`, `index.crates.io` and `static.crates.io`
