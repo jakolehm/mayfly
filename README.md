@@ -229,6 +229,29 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
 The example templates keep Docker's data on a volume, which is deleted with
 the runner.
 
+### Tools in the runner image
+
+The `actions-runner` image has git, curl, jq, python3, Docker and passwordless
+`sudo`. `mayfly-runner` adds the tools that workflows usually expect from a
+GitHub-hosted runner and that no `setup-*` action installs:
+
+- Build tools: `build-essential`, `pkg-config`, `cmake`, `libssl-dev`
+- Archives: `zip`, `xz-utils`, `bzip2`, `zstd`
+- Files and network: `wget`, `rsync`, `file`, `git-lfs`, `dnsutils`,
+  `iputils-ping`, `netcat-openbsd`
+- `python3-pip`, `python3-venv`, `gh`, `yq` and the `docker compose` plugin
+- `rustup` with no toolchain, so a job installs the toolchain its project pins
+
+Node, Go, Java, kubectl, helm and the cloud CLIs are not in the image: install
+them with their `setup-*` actions. A job can also
+`sudo apt-get update && sudo apt-get install` what else it needs.
+
+These downloads need egress that the example runner policy does not give:
+for example `static.rust-lang.org`, `index.crates.io` and `static.crates.io`
+for Rust, `registry.npmjs.org` for npm, and the Ubuntu package hosts for
+`apt-get`. A simple way is a rule that allows `GET` and `HEAD` to all hosts
+(read-only internet).
+
 ## Limits
 
 - The JIT config is in the runner sandbox's environment, so the members of the

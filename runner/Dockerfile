@@ -1,13 +1,38 @@
-# The actions-runner image already has dockerd, containerd and runc.
+# The actions-runner image already has dockerd, containerd and runc. The
+# packages below are the tools that workflows usually expect from a
+# GitHub-hosted runner and that no setup-* action installs.
 FROM ghcr.io/actions/actions-runner:latest
 USER root
-# actions/cache uses zstd when it is there, as on GitHub-hosted runners. With
-# gzip the cache version differs, and caches saved on those runners do not match.
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iptables jq zstd \
+# zstd: actions/cache uses it when it is there, as on GitHub-hosted runners.
+# With gzip the cache version differs, and caches saved on those runners do
+# not match.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+ && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    iptables jq zstd \
+    build-essential pkg-config cmake libssl-dev \
+    zip xz-utils bzip2 wget rsync file git-lfs \
+    dnsutils iputils-ping netcat-openbsd \
+    python3-pip python3-venv \
+    gh \
  && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
+ARG COMPOSE_VERSION=v5.8.1
+ARG YQ_VERSION=v4.55.1
+RUN case "$TARGETARCH" in amd64) compose=x86_64 ;; arm64) compose=aarch64 ;; *) exit 1 ;; esac \
+ && mkdir -p /usr/local/lib/docker/cli-plugins \
+ && curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+    "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-${compose}" \
+ && curl -fsSL -o /usr/local/bin/yq \
+    "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH}" \
+ && chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/yq
 COPY runc start-dockerd /usr/local/sbin/
 # Docker mounts /etc/hosts during build and run, so the image's file is
 # empty. A MAP sandbox uses the image's file as it is.
 COPY hosts /etc/hosts
 USER runner
+# rustup with no toolchain: a job installs the one that its project pins.
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
+ENV PATH="/home/runner/.cargo/bin:${PATH}"
