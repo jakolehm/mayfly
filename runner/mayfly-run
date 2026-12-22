@@ -1,0 +1,5 @@
+#!/bin/sh
+# MAP gives each sandbox these variables about the sandbox itself. They do not
+# describe the job, and jobs can use the same names for other things.
+unset PROJECT_ID NEXUS_URL NEXUS_MCP_URL
+exec /home/runner/run.sh "$@"

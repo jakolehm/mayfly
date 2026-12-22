@@ -109,7 +109,7 @@ files:
       templates:
         runner: &runner
           image: ghcr.io/jakolehm/mayfly-runner:latest
-          command: /home/runner/run.sh
+          command: /usr/local/bin/mayfly-run
           scripts:
             - when: pre-start
               user: root
@@ -207,6 +207,13 @@ Instead of an embedded credential, `credentialName` can name a project
 credential. Its injection must have the same `POST` rule on the
 registration-token path. `nexusctl credential create --inject` cannot set a
 rule, so add it in the web UI.
+
+### The runner command
+
+The templates start the runner with `/usr/local/bin/mayfly-run`, not with
+`run.sh`. It removes the variables that MAP gives each sandbox about the
+sandbox itself (`PROJECT_ID`, `NEXUS_URL` and `NEXUS_MCP_URL`), so that jobs
+do not get them. The CA variables and the env of the runner policy stay.
 
 ### Docker in jobs
 

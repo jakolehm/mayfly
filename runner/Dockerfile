@@ -32,6 +32,7 @@ RUN case "$TARGETARCH" in amd64) compose=x86_64 ;; arm64) compose=aarch64 ;; *) 
     "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH}" \
  && chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/yq
 COPY runc start-dockerd /usr/local/sbin/
+COPY mayfly-run /usr/local/bin/
 # Docker mounts /etc/hosts during build and run, so the image's file is
 # empty. A MAP sandbox uses the image's file as it is.
 COPY hosts /etc/hosts
