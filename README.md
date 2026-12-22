@@ -266,7 +266,23 @@ These downloads need egress that the example runner policy does not give:
 for example `static.rust-lang.org`, `index.crates.io` and `static.crates.io`
 for Rust, `registry.npmjs.org` for npm, and the Ubuntu package hosts for
 `apt-get`. A simple way is a rule that allows `GET` and `HEAD` to all hosts
-(read-only internet).
+(read-only internet). A git clone over HTTPS also sends a `POST` to
+`git-upload-pack`, and Git LFS sends one to `info/lfs/objects/batch`. This
+entry under `allowedDomains` allows clones and fetches from any git host, but
+not pushes:
+
+```yaml
+- pattern: "*"
+  verdict: allow
+  transport: direct
+  rules:
+    - method: GET
+    - method: HEAD
+    - method: POST
+      path: /**/git-upload-pack
+    - method: POST
+      path: /**/info/lfs/objects/batch
+```
 
 ## Limits
 
