@@ -222,7 +222,10 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
   that containers trust the MAP proxy too. It mounts it on the standard CA
   paths, and on the file that the image sets in `SSL_CERT_FILE`,
   `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS`. An image
-  that reads its CA file from another path needs
+  with no CA file, such as `debian:*-slim`, gets the bundle in
+  `/dev/mayfly-ca.crt` and `SSL_CERT_FILE` names it, so that a step can still
+  install `ca-certificates`. `docker exec` processes get it too. An image that
+  reads its CA file from another path needs
   `-e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` or similar.
 - `iptables`, for the container network.
 
