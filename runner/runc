@@ -1,7 +1,9 @@
 #!/bin/sh
-# Bind-mounts the sandbox CA bundle into every container, so that containers
-# trust the platform proxy, then runs the real runc.
+# Bind-mounts the sandbox CA bundle into every container, and sets the CA
+# variables that the sandbox has, so that containers trust the platform proxy.
+# Then runs the real runc.
 fallback=/dev/mayfly-ca.crt
+ca_vars='["SSL_CERT_FILE","REQUESTS_CA_BUNDLE","NODE_EXTRA_CA_CERTS","CURL_CA_BUNDLE","GIT_SSL_CAINFO","AWS_CA_BUNDLE"]'
 bundle=; process=; runroot=; prev=; id=
 for a in "$@"; do
   case "$prev" in
@@ -27,16 +29,13 @@ if [ -n "$bundle" ] && [ -f "$cfg" ]; then
   done
   # A mount on a path that a package writes later, as ca-certificates does,
   # makes the package fail. An image with no CA file gets the bundle on its own
-  # path, and SSL_CERT_FILE names it. /dev is a tmpfs, so the mount point does
-  # not stay in a layer that docker build makes.
-  if [ -z "$targets" ]; then
-    targets=$fallback
-    jq --arg f "$fallback" 'if any(.process.env[]?; startswith("SSL_CERT_FILE=")) then . else .process.env += ["SSL_CERT_FILE=" + $f] end' \
-      "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
-  fi
+  # path. /dev is a tmpfs, so the mount point does not stay in a layer that
+  # docker build makes.
+  [ -n "$targets" ] || targets=$fallback
+  ca=${targets# }
+  ca=${ca%% *}
   # Images that set their own CA file in env get the bundle there too.
-  for v in SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS; do
-    p=$(jq -r --arg v "$v=" '[.process.env[]? | select(startswith($v))][0] // "" | ltrimstr($v)' "$cfg")
+  for p in $(jq -r --argjson vars "$ca_vars" '.process.env[]? | select(split("=")[0] as $n | $vars | any(. == $n)) | sub("^[^=]*="; "")' "$cfg"); do
     case "$p" in
       /*) case " $targets " in *" $p "*) ;; *) targets="$targets $p" ;; esac ;;
     esac
@@ -45,13 +44,21 @@ if [ -n "$bundle" ] && [ -f "$cfg" ]; then
     jq --arg d "$p" '.mounts += [{destination: $d, type: "bind", source: "/etc/ssl/certs/ca-certificates.crt", options: ["rbind", "ro"]}]' \
       "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
   done
+  jq --arg ca "$ca" --argjson vars "$ca_vars" '
+    (.process.env // []) as $env
+    | ($env | map(split("=")[0])) as $have
+    | .process.env = $env + [$vars[] | select(. as $n | $have | any(. == $n) | not) | . + "=" + $ca]' \
+    "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
 fi
 # runc exec, which docker exec and the steps of a container job use, takes its
 # env from the process file and not from config.json.
 if [ -n "$process" ] && [ -f "$process" ]; then
-  exec_bundle=$(/usr/bin/runc ${runroot:+--root "$runroot"} state "$id" | jq -r .bundle)
-  if jq -e --arg f "SSL_CERT_FILE=$fallback" 'any(.process.env[]?; . == $f)' "$exec_bundle/config.json" >/dev/null 2>&1; then
-    jq --arg f "$fallback" 'if any(.env[]?; startswith("SSL_CERT_FILE=")) then . else .env += ["SSL_CERT_FILE=" + $f] end' \
+  exec_cfg=$(/usr/bin/runc ${runroot:+--root "$runroot"} state "$id" | jq -r .bundle)/config.json
+  if [ -f "$exec_cfg" ]; then
+    jq --slurpfile c "$exec_cfg" --argjson vars "$ca_vars" '
+      (.env // []) as $env
+      | ($env | map(split("=")[0])) as $have
+      | .env = $env + [$c[0].process.env[]? | select(split("=")[0] as $n | ($vars | any(. == $n)) and ($have | any(. == $n) | not))]' \
       "$process" > "$process.tmp" && mv "$process.tmp" "$process"
   fi
 fi

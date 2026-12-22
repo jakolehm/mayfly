@@ -218,15 +218,15 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
 - `start-dockerd`, which the template runs as root before the runner starts.
   The runner itself stays the `runner` user. dockerd gives its socket to the
   `runner` group, because the sandbox does not apply supplementary groups.
-- A `runc` wrapper that mounts the sandbox CA bundle into each container, so
-  that containers trust the MAP proxy too. It mounts it on the standard CA
-  paths, and on the file that the image sets in `SSL_CERT_FILE`,
-  `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS`. An image
-  with no CA file, such as `debian:*-slim`, gets the bundle in
-  `/dev/mayfly-ca.crt` and `SSL_CERT_FILE` names it, so that a step can still
-  install `ca-certificates`. `docker exec` processes get it too. An image that
-  reads its CA file from another path needs
-  `-e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt` or similar.
+- A `runc` wrapper, so that containers trust the MAP proxy too:
+  - It mounts the sandbox CA bundle on the standard CA paths, and on each file
+    that the image names in a CA variable.
+  - An image with no CA file, such as `debian:*-slim`, gets the bundle in
+    `/dev/mayfly-ca.crt`. Then a step can still install `ca-certificates`.
+  - It sets the CA variables that the sandbox has (`SSL_CERT_FILE`,
+    `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`,
+    `GIT_SSL_CAINFO` and `AWS_CA_BUNDLE`) to the bundle, if the image or the
+    caller does not set them. This includes `docker exec` processes.
 - `iptables`, for the container network.
 
 The example templates keep Docker's data on a volume, which is deleted with
