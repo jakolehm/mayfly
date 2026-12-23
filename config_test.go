@@ -40,7 +40,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		t.Fatalf("ScaleSets = %+v", cfg.ScaleSets)
 	}
 	set := cfg.ScaleSets[0]
-	if set.RunnerGroup != "default" || set.MinRunners != 0 || set.MaxRunners != 10 || set.TimeoutMinutes != 360 {
+	if set.RunnerGroup != "default" || set.MinRunners != 0 || set.MaxRunners != 10 || set.TimeoutMinutes != 360 || set.MaxIdleMinutes != 60 {
 		t.Errorf("defaults = %+v", set)
 	}
 	if set.Template["image"] != "runner:latest" {

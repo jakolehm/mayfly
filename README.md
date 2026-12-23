@@ -54,6 +54,7 @@ Each scale set has:
 | `runnerGroup` | `default` | Runner group of the scale set |
 | `minRunners` | `0` | Spare runners that wait for jobs |
 | `maxRunners` | `10` | Most runners at one time; `0` gives the default |
+| `maxIdleMinutes` | `60` | Minutes that a runner waits for a job before mayfly replaces it, so that spare runners get a new runner image; `0` gives the default |
 | `timeoutMinutes` | `360` | Minutes after creation (or after the last exec or ingress traffic) after which MAP stops and deletes a runner sandbox; `0` gives the default |
 | `template` | required | The runner sandbox: a MAP sandbox spec, as the sandbox create API takes it |
 
@@ -311,7 +312,11 @@ not pushes:
   the latest runner release. Rebuild your runner image at least monthly; the
   image workflow here rebuilds `mayfly-runner` every week.
 - A job is stopped when its runner sandbox is `timeoutMinutes`
-  old, so a job on a spare runner gets less time.
+  old, so a job on a spare runner gets up to `maxIdleMinutes` less time.
+- mayfly replaces a runner that waits longer than `maxIdleMinutes`, and at
+  start each idle runner from before the restart. It first removes the
+  runner from GitHub, which GitHub refuses when the runner runs a job, so a
+  running job is never stopped.
 - mayfly never deletes a scale set. When you rename a scale set or change
   `GITHUB_URL`, delete the old scale sets in GitHub (*Settings → Actions →
   Runners*), or jobs that target them wait forever.

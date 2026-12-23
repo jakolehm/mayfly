@@ -92,8 +92,10 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config, set ScaleSetConfi
 		scaleSetID: scaleSet.ID,
 		minRunners: set.MinRunners,
 		maxRunners: set.MaxRunners,
+		maxIdle:    time.Duration(set.MaxIdleMinutes) * time.Minute,
+		now:        time.Now,
 		logger:     logger.WithGroup("scaler"),
-		tracked:    map[string]string{},
+		tracked:    map[string]trackedRunner{},
 	}
 	if err := scaler.Reconcile(ctx); err != nil {
 		return err

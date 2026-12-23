@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 )
@@ -44,6 +46,7 @@ type fakeGitHub struct {
 	acquired       []int64
 	removedRunners []int64
 	registered     map[string]int
+	busy           map[int64]bool
 	workFolders    []string
 }
 
@@ -65,6 +68,9 @@ func (f *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.
 
 func (f *fakeGitHub) RemoveRunner(_ context.Context, runnerID int64) error {
 	f.removedRunners = append(f.removedRunners, runnerID)
+	if f.busy[runnerID] {
+		return fmt.Errorf("remove runner: %w", scaleset.JobStillRunningError)
+	}
 	return nil
 }
 
@@ -81,10 +87,14 @@ func newTestScaler(runners *fakeRunners, github *fakeGitHub, minRunners, maxRunn
 		scaleSetID: 1,
 		minRunners: minRunners,
 		maxRunners: maxRunners,
+		maxIdle:    time.Hour,
+		now:        func() time.Time { return testNow },
 		logger:     slog.New(slog.DiscardHandler),
-		tracked:    map[string]string{},
+		tracked:    map[string]trackedRunner{},
 	}
 }
+
+var testNow = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
 func assigned(jobs int) *scaleset.RunnerScaleSetMessage {
 	return &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: jobs}}
@@ -163,7 +173,7 @@ func TestScaleRemovesRunnerOfCompletedJob(t *testing.T) {
 func TestScaleSurvivesFailedRemove(t *testing.T) {
 	runners := &fakeRunners{removeErr: errors.New("400 destroying")}
 	scaler := newTestScaler(runners, &fakeGitHub{}, 0, 10)
-	scaler.tracked["busy"] = "id-busy"
+	scaler.tracked["busy"] = trackedRunner{id: "id-busy", started: testNow}
 
 	completed := &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "busy"}}}
 	if err := scaler.Scale(context.Background(), completed); err != nil {
@@ -220,9 +230,9 @@ func TestReconcileTracksRunningAndRemovesFinished(t *testing.T) {
 		{Name: "busy", ID: "id-busy"},
 		{Name: "done", ID: "id-done", Finished: true},
 	}}
-	github := &fakeGitHub{registered: map[string]int{"done": 42}}
+	github := &fakeGitHub{registered: map[string]int{"done": 42, "busy": 9}, busy: map[int64]bool{9: true}}
 	scaler := newTestScaler(runners, github, 0, 10)
-	scaler.tracked["deleted-elsewhere"] = "id-gone"
+	scaler.tracked["deleted-elsewhere"] = trackedRunner{id: "id-gone", started: testNow}
 
 	if err := scaler.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
@@ -230,10 +240,86 @@ func TestReconcileTracksRunningAndRemovesFinished(t *testing.T) {
 	if !slices.Equal(runners.removed, []string{"id-done"}) {
 		t.Errorf("removed %v, want [id-done]", runners.removed)
 	}
-	if len(scaler.tracked) != 1 || scaler.tracked["busy"] != "id-busy" {
+	if len(scaler.tracked) != 1 || scaler.tracked["busy"].id != "id-busy" {
 		t.Errorf("tracked %v, want only busy", scaler.tracked)
 	}
-	if !slices.Equal(github.removedRunners, []int64{42}) {
-		t.Errorf("removed GitHub runners %v, want [42]: a runner whose sandbox is gone must not stay registered", github.removedRunners)
+	if !slices.Equal(github.removedRunners, []int64{42, 9}) {
+		t.Errorf("removed GitHub runners %v, want [42 9]: a runner whose sandbox is gone must not stay registered, and the busy one is asked once", github.removedRunners)
+	}
+}
+
+// startSpare starts one spare runner and lists it as running.
+func startSpare(t *testing.T, runners *fakeRunners, github *fakeGitHub) (*Scaler, string) {
+	t.Helper()
+	scaler := newTestScaler(runners, github, 1, 10)
+	if err := scaler.Scale(context.Background(), assigned(0)); err != nil {
+		t.Fatal(err)
+	}
+	name := runners.started[0]
+	runners.listed = []Runner{{Name: name, ID: "id-" + name}}
+	github.registered = map[string]int{name: 7}
+	return scaler, name
+}
+
+func TestReconcileReplacesRunnerThatWaitedLongerThanMaxIdle(t *testing.T) {
+	runners := &fakeRunners{}
+	github := &fakeGitHub{}
+	scaler, name := startSpare(t, runners, github)
+	scaler.now = func() time.Time { return testNow.Add(time.Hour) }
+
+	if err := scaler.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(github.removedRunners, []int64{7}) || !slices.Equal(runners.removed, []string{"id-" + name}) {
+		t.Errorf("removed GitHub runners %v and sandboxes %v, want [7] and [id-%s]", github.removedRunners, runners.removed, name)
+	}
+	if len(runners.started) != 2 || len(scaler.tracked) != 1 {
+		t.Errorf("started %v and tracked %v, want a new spare runner", runners.started, scaler.tracked)
+	}
+}
+
+func TestReconcileKeepsRunnerYoungerThanMaxIdle(t *testing.T) {
+	runners := &fakeRunners{}
+	github := &fakeGitHub{}
+	scaler, _ := startSpare(t, runners, github)
+	scaler.now = func() time.Time { return testNow.Add(59 * time.Minute) }
+
+	if err := scaler.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(github.removedRunners) != 0 || len(runners.removed) != 0 {
+		t.Errorf("removed GitHub runners %v and sandboxes %v, want none", github.removedRunners, runners.removed)
+	}
+}
+
+func TestReconcileKeepsOldRunnerThatRunsAJob(t *testing.T) {
+	runners := &fakeRunners{}
+	github := &fakeGitHub{busy: map[int64]bool{7: true}}
+	scaler, name := startSpare(t, runners, github)
+	scaler.now = func() time.Time { return testNow.Add(2 * time.Hour) }
+
+	for range 2 {
+		if err := scaler.Reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(runners.removed) != 0 || scaler.tracked[name].id != "id-"+name {
+		t.Errorf("removed %v and tracked %v, want the runner kept", runners.removed, scaler.tracked)
+	}
+	if len(github.removedRunners) != 1 {
+		t.Errorf("asked GitHub %d times, want once: a busy runner stays busy until its job completes", len(github.removedRunners))
+	}
+}
+
+func TestReconcileReplacesIdleRunnerFromBeforeRestart(t *testing.T) {
+	runners := &fakeRunners{listed: []Runner{{Name: "old", ID: "id-old"}}}
+	github := &fakeGitHub{registered: map[string]int{"old": 5}}
+	scaler := newTestScaler(runners, github, 0, 10)
+
+	if err := scaler.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(runners.removed, []string{"id-old"}) || len(scaler.tracked) != 0 {
+		t.Errorf("removed %v and tracked %v, want the old runner replaced", runners.removed, scaler.tracked)
 	}
 }

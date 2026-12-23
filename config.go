@@ -32,6 +32,7 @@ type ScaleSetConfig struct {
 	MinRunners     int            `yaml:"minRunners"`
 	MaxRunners     int            `yaml:"maxRunners"`
 	TimeoutMinutes int            `yaml:"timeoutMinutes"`
+	MaxIdleMinutes int            `yaml:"maxIdleMinutes"`
 	Template       map[string]any `yaml:"template"`
 }
 
@@ -114,6 +115,9 @@ func (s *ScaleSetConfig) applyDefaults() {
 	if s.TimeoutMinutes == 0 {
 		s.TimeoutMinutes = 360
 	}
+	if s.MaxIdleMinutes == 0 {
+		s.MaxIdleMinutes = 60
+	}
 }
 
 func (s *ScaleSetConfig) validate() error {
@@ -124,6 +128,8 @@ func (s *ScaleSetConfig) validate() error {
 		return errors.New("minRunners must be at least 0 and at most maxRunners")
 	case s.TimeoutMinutes < 1:
 		return errors.New("timeoutMinutes must be at least 1")
+	case s.MaxIdleMinutes < 1:
+		return errors.New("maxIdleMinutes must be at least 1")
 	case len(s.Template) == 0:
 		return errors.New("template is required")
 	}

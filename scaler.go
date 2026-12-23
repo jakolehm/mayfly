@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -35,8 +36,18 @@ type jobAcquirer interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
 
+// trackedRunner is a runner sandbox that mayfly keeps. started is zero for a
+// runner from before a restart. busy is true when GitHub said it runs a job.
+type trackedRunner struct {
+	id      string
+	started time.Time
+	busy    bool
+}
+
 // Scaler keeps one ephemeral runner for each job assigned to the scale set,
-// plus MinRunners spare ones, up to MaxRunners.
+// plus MinRunners spare ones, up to MaxRunners. It replaces a runner that
+// waits for a job longer than maxIdle, so that spare runners get the current
+// runner image.
 type Scaler struct {
 	runners    Runners
 	registry   runnerRegistry
@@ -44,12 +55,14 @@ type Scaler struct {
 	scaleSetID int
 	minRunners int
 	maxRunners int
+	maxIdle    time.Duration
+	now        func() time.Time
 	logger     *slog.Logger
 
 	// mu is held for each whole Scale and Reconcile, so that a reconcile
 	// cannot drop a runner that Scale starts while it lists.
 	mu      sync.Mutex
-	tracked map[string]string // runner name to runner ID
+	tracked map[string]trackedRunner // by runner name
 	target  int
 }
 
@@ -80,19 +93,26 @@ func (s *Scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		}
 	}
 
-	// A failed start does not stop the listener. A nil message is a long-poll
-	// timeout, so the starts that failed are tried again about once a minute.
+	// A nil message is a long-poll timeout, so the starts that failed are
+	// tried again about once a minute.
+	s.fill(ctx)
+	return nil
+}
+
+// fill starts runners up to the target. A failed start does not stop the
+// listener.
+func (s *Scaler) fill(ctx context.Context) {
 	for len(s.tracked) < s.target {
 		if err := s.start(ctx); err != nil {
 			s.logger.Error("Failed to start runner", slog.Any("error", err))
-			break
+			return
 		}
 	}
-	return nil
 }
 
 // Reconcile tracks the runners that still run, and removes the finished ones:
 // runners left from before a restart, and runners that failed before they got a job.
+// Then it replaces the idle runners that are too old.
 func (s *Scaler) Reconcile(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,33 +122,61 @@ func (s *Scaler) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("list runners: %w", err)
 	}
 
-	running := make(map[string]string, len(runners))
+	running := make(map[string]trackedRunner, len(runners))
 	for _, runner := range runners {
 		if !runner.Finished {
-			running[runner.Name] = runner.ID
+			tracked := s.tracked[runner.Name]
+			tracked.id = runner.ID
+			running[runner.Name] = tracked
 			continue
 		}
 		s.logger.Info("Removing finished runner", slog.String("runner", runner.Name))
 		if err := s.runners.Remove(ctx, runner.ID); err != nil {
 			s.logger.Warn("Failed to remove finished runner", slog.String("runner", runner.Name), slog.Any("error", err))
 		}
-		s.deregister(ctx, runner.Name)
+		if err := s.deregister(ctx, runner.Name); err != nil {
+			s.logger.Warn("Failed to remove the runner from GitHub", slog.String("runner", runner.Name), slog.Any("error", err))
+		}
 	}
 
 	s.tracked = running
+	s.replaceIdle(ctx)
+	s.fill(ctx)
 	return nil
+}
+
+// replaceIdle removes the runners that have waited for a job longer than
+// maxIdle, and the idle runners from before a restart. fill then starts new
+// ones with the current template and image.
+func (s *Scaler) replaceIdle(ctx context.Context) {
+	for name, runner := range s.tracked {
+		if runner.busy || s.now().Sub(runner.started) < s.maxIdle {
+			continue
+		}
+		err := s.deregister(ctx, name)
+		switch {
+		case errors.Is(err, scaleset.JobStillRunningError):
+			runner.busy = true
+			s.tracked[name] = runner
+		case err != nil:
+			s.logger.Warn("Failed to remove an idle runner from GitHub", slog.String("runner", name), slog.Any("error", err))
+		default:
+			s.logger.Info("Replacing idle runner", slog.String("runner", name))
+			s.remove(ctx, name)
+		}
+	}
 }
 
 // deregister removes a runner from GitHub. A runner that ran a job is gone
 // already, but one whose sandbox ended before it got a job stays offline.
-func (s *Scaler) deregister(ctx context.Context, name string) {
+// GitHub refuses with JobStillRunningError while the runner runs a job, so a
+// job never loses its runner.
+func (s *Scaler) deregister(ctx context.Context, name string) error {
 	runner, err := s.registry.GetRunnerByName(ctx, name)
-	if err == nil && runner != nil {
-		err = s.registry.RemoveRunner(ctx, int64(runner.ID))
+	if err != nil || runner == nil {
+		return err
 	}
-	if err != nil {
-		s.logger.Warn("Failed to remove the runner from GitHub", slog.String("runner", name), slog.Any("error", err))
-	}
+	return s.registry.RemoveRunner(ctx, int64(runner.ID))
 }
 
 func (s *Scaler) ReconcileEvery(ctx context.Context, interval time.Duration) {
@@ -169,19 +217,19 @@ func (s *Scaler) start(ctx context.Context) error {
 	}
 	s.logger.Info("Started runner", slog.String("runner", name), slog.String("id", id))
 
-	s.tracked[name] = id
+	s.tracked[name] = trackedRunner{id: id, started: s.now()}
 	return nil
 }
 
 // remove leaves a runner that it cannot remove to Reconcile, which lists it again.
 func (s *Scaler) remove(ctx context.Context, name string) {
-	id, ok := s.tracked[name]
+	runner, ok := s.tracked[name]
 	delete(s.tracked, name)
 	if !ok {
 		s.logger.Info("Job completed on an untracked runner", slog.String("runner", name))
 		return
 	}
-	if err := s.runners.Remove(ctx, id); err != nil {
+	if err := s.runners.Remove(ctx, runner.id); err != nil {
 		s.logger.Warn("Failed to remove runner", slog.String("runner", name), slog.Any("error", err))
 		return
 	}
