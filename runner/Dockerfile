@@ -24,13 +24,22 @@ RUN sed -i '/^URIs:/s#http://#https://#' /etc/apt/sources.list.d/ubuntu.sources 
 ARG TARGETARCH
 ARG COMPOSE_VERSION=v5.8.1
 ARG YQ_VERSION=v4.55.1
-RUN case "$TARGETARCH" in amd64) compose=x86_64 ;; arm64) compose=aarch64 ;; *) exit 1 ;; esac \
+# A static jq for the runc wrapper, which also runs in Alpine BuildKit containers.
+ARG JQ_VERSION=jq-1.8.2
+RUN case "$TARGETARCH" in \
+      amd64) compose=x86_64 jq_sha256=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;; \
+      arm64) compose=aarch64 jq_sha256=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;; \
+      *) exit 1 ;; \
+    esac \
  && mkdir -p /usr/local/lib/docker/cli-plugins \
  && curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
     "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-${compose}" \
  && curl -fsSL -o /usr/local/bin/yq \
     "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH}" \
- && chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/yq
+ && curl -fsSL -o /usr/local/sbin/mayfly-jq \
+    "https://github.com/jqlang/jq/releases/download/${JQ_VERSION}/jq-linux-${TARGETARCH}" \
+ && echo "$jq_sha256  /usr/local/sbin/mayfly-jq" | sha256sum -c - \
+ && chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/yq /usr/local/sbin/mayfly-jq
 COPY runc start-dockerd mount-volume /usr/local/sbin/
 COPY mayfly-run /usr/local/bin/
 # Workflows install tools to /usr/local/bin without sudo, as they can on a

@@ -2,7 +2,17 @@
 # Bind-mounts the sandbox CA bundle into every container, and sets the CA
 # variables that the sandbox has, so that containers trust the platform proxy.
 # Then runs the real runc.
+#
+# dockerd runs it as runc. In a BuildKit container (the docker-container
+# driver of buildx), it is mounted as buildkit-runc, which BuildKit finds on
+# PATH before its own, so that RUN steps get the CA too. jq is a static binary,
+# because the BuildKit image is Alpine and has none.
 ca=/dev/mayfly-ca.crt
+jq=/usr/local/sbin/mayfly-jq
+case "${0##*/}" in
+  buildkit-runc) real=/usr/bin/buildkit-runc ca_src=$ca ;;
+  *) real=/usr/bin/runc ca_src=/etc/ssl/certs/ca-certificates.crt ;;
+esac
 ca_vars='["SSL_CERT_FILE","REQUESTS_CA_BUNDLE","NODE_EXTRA_CA_CERTS","CURL_CA_BUNDLE","GIT_SSL_CAINFO","AWS_CA_BUNDLE"]'
 bundle=; process=; runroot=; prev=; id=
 for a in "$@"; do
@@ -25,23 +35,30 @@ if [ -n "$bundle" ] && [ -f "$cfg" ]; then
   # its CA file there, as ca-certificates does, fails on a mount point. /dev is
   # a tmpfs, so the mount point does not stay in a layer that docker build makes.
   targets=$ca
-  root=$(jq -r .root.path "$cfg")
+  root=$($jq -r .root.path "$cfg")
   case "$root" in /*) ;; *) root=$bundle/$root ;; esac
+  if [ -x "$root/usr/bin/buildkit-runc" ] &&
+     $jq -e 'any(.process.args[]?; split("/")[-1] | startswith("buildkitd"))' "$cfg" >/dev/null; then
+    $jq --arg jq "$jq" '.mounts += [
+        {destination: "/usr/local/sbin/buildkit-runc", type: "bind", source: "/usr/local/sbin/runc", options: ["rbind", "ro"]},
+        {destination: $jq, type: "bind", source: $jq, options: ["rbind", "ro"]}]' \
+      "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+  fi
   # Images that set their own CA file in env get the bundle there too, if the
   # file is not one that a package owns. A file that is not in the image would
   # stay in a build layer as an empty mount point, and a symlink can point to
   # a file that a package owns.
-  for p in $(jq -r --argjson vars "$ca_vars" '.process.env[]? | select(split("=")[0] as $n | $vars | any(. == $n)) | sub("^[^=]*="; "")' "$cfg"); do
+  for p in $($jq -r --argjson vars "$ca_vars" '.process.env[]? | select(split("=")[0] as $n | $vars | any(. == $n)) | sub("^[^=]*="; "")' "$cfg"); do
     case "$p" in
       /etc/ssl/*|/etc/pki/*) ;;
       /*) [ -f "$root$p" ] && [ ! -L "$root$p" ] && case " $targets " in *" $p "*) ;; *) targets="$targets $p" ;; esac ;;
     esac
   done
   for p in $targets; do
-    jq --arg d "$p" '.mounts += [{destination: $d, type: "bind", source: "/etc/ssl/certs/ca-certificates.crt", options: ["rbind", "ro"]}]' \
+    $jq --arg d "$p" --arg src "$ca_src" '.mounts += [{destination: $d, type: "bind", source: $src, options: ["rbind", "ro"]}]' \
       "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
   done
-  jq --arg ca "$ca" --argjson vars "$ca_vars" '
+  $jq --arg ca "$ca" --argjson vars "$ca_vars" '
     (.process.env // []) as $env
     | ($env | map(split("=")[0])) as $have
     | .process.env = $env + [$vars[] | select(. as $n | $have | any(. == $n) | not) | . + "=" + $ca]' \
@@ -50,13 +67,13 @@ fi
 # runc exec, which docker exec and the steps of a container job use, takes its
 # env from the process file and not from config.json.
 if [ -n "$process" ] && [ -f "$process" ]; then
-  exec_cfg=$(/usr/bin/runc ${runroot:+--root "$runroot"} state "$id" | jq -r .bundle)/config.json
+  exec_cfg=$($real ${runroot:+--root "$runroot"} state "$id" | $jq -r .bundle)/config.json
   if [ -f "$exec_cfg" ]; then
-    jq --slurpfile c "$exec_cfg" --argjson vars "$ca_vars" '
+    $jq --slurpfile c "$exec_cfg" --argjson vars "$ca_vars" '
       (.env // []) as $env
       | ($env | map(split("=")[0])) as $have
       | .env = $env + [$c[0].process.env[]? | select(split("=")[0] as $n | ($vars | any(. == $n)) and ($have | any(. == $n) | not))]' \
       "$process" > "$process.tmp" && mv "$process.tmp" "$process"
   fi
 fi
-exec /usr/bin/runc "$@"
+exec $real "$@"

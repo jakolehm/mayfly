@@ -241,9 +241,10 @@ The runner image [`ghcr.io/jakolehm/mayfly-runner`](runner/Dockerfile) is the
     caller does not set them. This includes `docker exec` processes.
   - A tool that reads only the standard CA path, and no CA variable, does not
     trust the proxy.
-  - `docker build` must use the default `docker` driver of buildx. The
-    `docker-container` driver runs `RUN` steps in its own BuildKit, without
-    the wrapper.
+  - `docker build` works with the `docker` and the `docker-container` driver
+    of buildx. In a BuildKit container, the wrapper takes the place of
+    BuildKit's runc, so `RUN` steps get the CA too. The `kubernetes` and
+    `remote` drivers, and a Docker daemon in a container, do not get it.
 - `iptables`, for the container network.
 
 ### The work folder
