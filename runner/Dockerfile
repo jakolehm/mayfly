@@ -54,3 +54,6 @@ USER runner
 # rustup with no toolchain: a job installs the one that its project pins.
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
 ENV PATH="/home/runner/.cargo/bin:${PATH}"
+# MAP sets HTTP(S)_PROXY in the sandbox. Node ignores them without this, and
+# actions such as create-github-app-token then stop with an error.
+ENV NODE_USE_ENV_PROXY=1

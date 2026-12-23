@@ -260,6 +260,20 @@ pre-start script mounts one part of it on `/home/runner/work` and one part on
 `/var/lib/docker`. The work folder and Docker then share its space. Docker's
 data is not in the work folder, because container jobs mount the work folder.
 
+### The proxy variables
+
+MAP sets `HTTPS_PROXY` and `HTTP_PROXY` in each runner sandbox, and `NO_PROXY`
+with localhost. The runner image sets `NODE_USE_ENV_PROXY=1`, so that Node,
+and the JavaScript actions that the runner runs with it, use them as curl,
+git and Python do. Without it, actions such as `create-github-app-token` stop
+with an error.
+
+The proxy cannot reach the runner's Docker network. Node sends HTTP for
+each host that is not in `NO_PROXY` to the proxy, also from test suites. A
+job that connects to a service container, a kind node or another local
+address by name or IP must add that name or IP to `NO_PROXY`. Node does not
+accept CIDR ranges there.
+
 ### Tools in the runner image
 
 The `actions-runner` image has git, curl, jq, python3, Docker and passwordless
