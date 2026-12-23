@@ -8,6 +8,9 @@ USER root
 # zstd: actions/cache uses it when it is there, as on GitHub-hosted runners.
 # With gzip the cache version differs, and caches saved on those runners do
 # not match.
+# The apt lists stay in the image, as on GitHub-hosted runners: actions that
+# cache apt packages read them with apt-cache before they install anything.
+# The weekly image build keeps them recent.
 RUN sed -i '/^URIs:/s#http://#https://#' /etc/apt/sources.list.d/ubuntu.sources \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -19,8 +22,7 @@ RUN sed -i '/^URIs:/s#http://#https://#' /etc/apt/sources.list.d/ubuntu.sources 
     zip xz-utils bzip2 wget rsync file git-lfs \
     dnsutils iputils-ping netcat-openbsd \
     python3-pip python3-venv \
-    gh \
- && rm -rf /var/lib/apt/lists/*
+    gh
 ARG TARGETARCH
 ARG COMPOSE_VERSION=v5.8.1
 ARG YQ_VERSION=v4.55.1
