@@ -2,4 +2,9 @@
 # MAP gives each sandbox these variables about the sandbox itself. They do not
 # describe the job, and jobs can use the same names for other things.
 unset PROJECT_ID NEXUS_URL NEXUS_MCP_URL
+# MAP catches all traffic without the proxy variables, so remove them and give
+# jobs the environment of GitHub-hosted runners. With them, a tool that obeys
+# them sends local names that are not in NO_PROXY to the proxy, which cannot
+# reach them.
+unset HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
 exec /home/runner/run.sh "$@"

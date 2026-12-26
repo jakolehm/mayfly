@@ -262,17 +262,13 @@ data is not in the work folder, because container jobs mount the work folder.
 
 ### The proxy variables
 
-MAP sets `HTTPS_PROXY` and `HTTP_PROXY` in each runner sandbox, and `NO_PROXY`
-with localhost. The runner image sets `NODE_USE_ENV_PROXY=1`, so that Node,
-and the JavaScript actions that the runner runs with it, use them as curl,
-git and Python do. Without it, actions such as `create-github-app-token` stop
-with an error.
-
-The proxy cannot reach the runner's Docker network. Node sends HTTP for
-each host that is not in `NO_PROXY` to the proxy, also from test suites. A
-job that connects to a service container, a kind node or another local
-address by name or IP must add that name or IP to `NO_PROXY`. Node does not
-accept CIDR ranges there.
+MAP sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in each runner sandbox.
+`mayfly-run` removes them before the runner starts, so jobs get the same
+environment as on GitHub-hosted runners. MAP still catches all traffic and
+applies the policy. Tools then connect to local addresses (service containers,
+kind nodes, `host.docker.internal`) directly, and no `NO_PROXY` list is
+necessary. A tool must still trust the MAP CA, which MAP gives through
+`SSL_CERT_FILE` and the other CA variables.
 
 ### Tools in the runner image
 
